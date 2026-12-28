@@ -1,0 +1,11 @@
+{
+    "display_name": "衣柜 · Wardrobe Studio",
+    "loading_order": 50,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "WardrobeStudio",
+    "version": "2.1.0",
+    "homePage": ""
+}
