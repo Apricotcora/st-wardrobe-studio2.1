@@ -1,4 +1,4 @@
-/** 衣柜 · Wardrobe Studio v2.2.1 for SillyTavern */
+/** 衣柜 · Wardrobe Studio v2.3.1 for SillyTavern */
 (function () {
     const EXT_KEY = 'cute_wardrobe_ext'; // 沿用存储键，无损迁移旧数据
     const PROMPT_KEY = 'cute_wardrobe_live_prompt';
@@ -50,7 +50,7 @@
         loader: '<svg class="cw-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>'
     };
 
-    const VERSION = '2.2.1';
+    const VERSION = '2.3.1';
     const DEFAULT_REPO = 'Apricotcora/st-wardrobe-studio2.1';
     // 共享只读目录。用户修改的款式、隐藏记录按衣柜隔离。
     const BUILTINS = [
@@ -328,6 +328,7 @@
         return {
             name,
             avatarId: safeAvatarKey,
+            declaredFit: pu?.persona_descriptions?.[avatarId]?.gender,
             description: description.trim(),
             hasProfile: description.trim().length > 0,
             sourceLabel: description.trim().length > 0 ? '已读入 Persona 人设' : (nameFromCtx ? '已读入名称（无详情）' : '未加载聊天')
@@ -420,6 +421,7 @@
             key: 'char_' + (avatar || name || cid),
             name,
             avatar,
+            declaredFit: ch.gender || data.gender || data.extensions?.gender || ch.sex || data.sex,
             description,
             personality,
             scenario,
@@ -482,7 +484,7 @@
     function normalizeOutfit(item) {
         return {
             id: item.id ? String(item.id) : generateId(),
-            ...(['通','男','女'].includes(item.fit) ? {fit:item.fit} : {}),
+            fit: outfitFit(item),
             category: String(item.category || '日常外出').trim() || '日常外出',
             season: SEASONS.includes(item.season) ? item.season : '四季通用',
             style: String(item.style || '通用/百搭').trim() || '通用/百搭',
@@ -586,6 +588,7 @@
         s.wardrobeChance = Math.min(100,Math.max(0,Math.round(s.wardrobeChance)));
         if (!s.seasonLock) s.seasonLock = '自动跟随剧情';
         if (s.userWardrobeMode !== 'persona') s.userWardrobeMode = 'shared';
+        if (s.imageMode !== 'world') s.imageMode = 'chatu';
         if (typeof s.syncToWorldInfo !== 'boolean') s.syncToWorldInfo = true;
         if (typeof s.injectToMainPrompt !== 'boolean') s.injectToMainPrompt = false;
         if (!Array.isArray(s.categories) || s.categories.length === 0) s.categories = [...DEFAULT_CATEGORIES];
@@ -607,7 +610,351 @@
         }
     }
 
+    // 默认预设直接使用旧衣柜，独立预设仅存各自的个人款。
+    const DEFAULT_PRESET_NAME = '默认预设';
+    function presetStore(role) {
+        const s = getSettings();
+        s.wardrobePresets ??= {};
+        return s.wardrobePresets[getRolePrefKey(role)] ??= { active: '', entries: [] };
+    }
+
+    function currentPreset(role) {
+        const store = presetStore(role);
+        return store.entries.find(x => x.id === store.active);
+    }
+
+    function availablePresets(role) {
+        const store = presetStore(role);
+        const base = {id:'',name:store.baseName || DEFAULT_PRESET_NAME};
+        return store.baseDeleted ? store.entries : [base,...store.entries];
+    }
+
+    function validatePresetName(name, entries, exceptId) {
+        if (!name || name.length > 32) return '请输入 1 至 32 字的预设名称';
+        if (entries.some(x => x.id !== exceptId && x.name === name)) return '预设名称已使用';
+        return '';
+    }
+
+    function activatePreset(role, id) {
+        const store = presetStore(role);
+        if (!availablePresets(role).some(x => x.id === id)) return;
+        store.active = id;
+        ui.managePresets = false;
+        ui.wFilter = { q:'', cat:'all', style:'all', season:'all' };
+        ui.picker[role] = { ...ui.wFilter };
+        ui.openCats.clear();
+        ui.customVision[role] = null;
+        ui.genState.error = ui.genState.lastAdded = '';
+        lastEvent = null;
+        getRoleState();
+        saveSettings();
+        renderWardrobePanel();
+    }
+
+    function presetsHtml(role) {
+        const store = presetStore(role);
+        const options = availablePresets(role);
+        const last = options.length <= 1;
+        return `<div class="cw-presets">
+            <div class="cw-preset-bar">
+                <label for="cw-preset-select">衣柜预设</label>
+                <select class="cw-select" id="cw-preset-select">
+                    ${options.map(x => `<option value="${escapeHtml(x.id)}" ${store.active === x.id ? 'selected' : ''}>${escapeHtml(x.name)}</option>`).join('')}
+                </select>
+                <button type="button" class="cw-btn cw-btn-ghost cw-btn-xs" id="cw-preset-manage" aria-expanded="${!!ui.managePresets}">${ui.managePresets ? '收起' : '管理'}</button>
+            </div>
+            ${ui.managePresets ? `<div class="cw-preset-tools">
+                <div class="cw-preset-bar">
+                    <input type="text" class="cw-input" maxlength="32" id="cw-preset-name" placeholder="新名称">
+                    <button type="button" class="cw-btn cw-btn-soft cw-btn-xs" id="cw-preset-new">新建</button>
+                    <button type="button" class="cw-btn cw-btn-ghost cw-btn-xs" id="cw-preset-copy">复制预设</button>
+                    <button type="button" class="cw-btn cw-btn-ghost cw-btn-xs" id="cw-preset-rename">重命名</button>
+                </div>
+                <div class="cw-preset-bar">
+                    ${last ? '<span class="cw-setting-hint">至少保留一个预设</span>' : '<button type="button" class="cw-btn cw-btn-soft cw-btn-xs" id="cw-preset-pull">从其他预设复制服装</button>'}
+                    <button type="button" class="cw-btn cw-btn-danger cw-btn-xs" id="cw-preset-delete" ${last ? 'disabled' : ''}>删除预设</button>
+                </div>
+            </div>` : ''}
+        </div>`;
+    }
+
+    function bindPresets(panel,role,scope) {
+        const store = presetStore(role);
+        const options = availablePresets(role);
+        const current = options.find(x => x.id === store.active);
+        const el = id => panel.querySelector('#cw-preset-' + id);
+        el('select').onchange = e => {
+            if (chatKey() === scope) activatePreset(role,e.target.value);
+        };
+        el('manage').onclick = () => { ui.managePresets = !ui.managePresets; renderWardrobePanel(); };
+        if (!ui.managePresets || !current) return;
+        function save(kind) {
+            if (scope !== chatKey()) return;
+            let name = el('name').value.trim();
+            if (kind === 'copy' && !name) {
+                const label = current.name.slice(0,20) + ' 副本';
+                name = label;
+                for (let n=2;options.some(x=>x.name===name);n++) name=label+' '+n;
+            }
+            const error = validatePresetName(name,options,kind === 'rename' ? current.id : undefined);
+            if (error) return showToast(error);
+            if (kind === 'rename') {
+                if (current.id) current.name = name;
+                else store.baseName = name;
+                saveSettings();
+                renderWardrobePanel();
+                return;
+            }
+            // 整套复制包含所有适用款式，不受当前搜索和性别筛选影响。
+            const items = kind === 'copy' ? allOutfits(role).map(x => normalizeOutfit({...x,id:generateId()})) : [];
+            const preset = {id:generateId(),name,items};
+            store.entries.push(preset);
+            activatePreset(role,preset.id);
+        }
+        el('new').onclick = () => save('new');
+        el('copy').onclick = () => save('copy');
+        el('rename').onclick = () => save('rename');
+        if (el('pull')) el('pull').onclick = () => copyFromPreset(role,scope);
+        el('delete').onclick = () => {
+            if (scope !== chatKey() || availablePresets(role).length <= 1) return;
+            const count = getWardrobeArray(role).length;
+            if (!window.confirm('删除预设「' + current.name + '」及其中的 ' + count + ' 套个人款？此操作不可撤销，其他预设不受影响。')) return;
+            const next = options.find(x=>x.id !== current.id);
+            if (current.id) store.entries = store.entries.filter(x => x.id !== current.id);
+            else {
+                store.baseDeleted = true;
+                defaultWardrobe(role).length = 0;
+                delete getSettings().hiddenDefaults?.[getRolePrefKey(role)];
+            }
+            activatePreset(role,next.id);
+        };
+    }
+
+    function outfitImportKey(x) {
+        return JSON.stringify([x.category,x.name]);
+    }
+
+    function copyFromPreset(role, scope) {
+        const store = presetStore(role);
+        const options = availablePresets(role);
+        const destination = options.find(x => x.id === store.active);
+        const sources = options.filter(x => x !== destination);
+        if (!sources.length || !destination) return;
+        const modal = document.createElement('div');
+        modal.className = 'cw-submodal-backdrop';
+        modal.innerHTML = `<div class="cw-submodal" role="dialog" aria-modal="true" aria-label="从其他预设复制">
+            <div class="cw-section-title">复制到「${escapeHtml(destination.name)}」</div>
+            <label class="cw-field-label" for="cw-source-preset">来源预设</label>
+            <select class="cw-select" id="cw-source-preset">
+                ${sources.map(x => `<option value="${escapeHtml(x.id)}">${escapeHtml(x.name)}</option>`).join('')}
+            </select>
+            <input class="cw-input" id="cw-source-query" type="search" placeholder="搜索名称、场景或风格">
+            <div class="cw-source-list" id="cw-source-list"></div>
+            <div id="cw-source-count" class="cw-setting-hint" role="status"></div>
+            <div class="cw-preset-bar cw-dest-actions">
+                <button class="cw-btn cw-btn-ghost cw-btn-sm" type="button" id="cw-source-cancel">取消</button>
+                <button class="cw-btn cw-btn-primary cw-btn-sm" type="button" id="cw-source-ok">复制</button>
+            </div>
+        </div>`;
+        document.getElementById('cw-modal-overlay').appendChild(modal);
+        const el = name => modal.querySelector('#cw-source-' + name);
+        const close = () => modal.remove();
+        const existing = new Set(allOutfits(role).map(outfitImportKey));
+        const selected = new Set();
+        let source = sources[0];
+        function count() {
+            el('count').textContent = '已选 ' + selected.size + ' 套，勾选会在搜索时保留。';
+            el('ok').disabled = !selected.size;
+        }
+        function render() {
+            const rows = source.id ? source.items : defaultOutfits(role);
+            const matches = fuzzyFilterOutfits(rows,el('query').value,'all','all','all');
+            el('list').innerHTML = matches.length ? matches.map((x,i) => {
+                const exists = existing.has(outfitImportKey(x));
+                return `<label class="cw-source-row">
+                    <input type="checkbox" id="cw-source-item-${i}" ${exists ? 'disabled' : ''} ${selected.has(x) ? 'checked' : ''}>
+                    <span><b>${escapeHtml(x.name)}</b>
+                    <small>${escapeHtml([x.category,x.style,fitLabel(outfitFit(x))].join(' · '))}${exists ? ' · 已有' : ''}</small>
+                    <span>${escapeHtml(x.desc)}</span></span></label>`;
+            }).join('') : '<div class="cw-hint">没有匹配的衣服</div>';
+            matches.forEach((x,i) => {
+                el('item-' + i).onchange = e => {
+                    if (e.target.checked) selected.add(x);
+                    else selected.delete(x);
+                    count();
+                };
+            });
+            count();
+        }
+        el('preset').onchange = e => {
+            source = sources.find(x=>x.id===e.target.value) || sources[0];
+            selected.clear();
+            el('query').value = '';
+            render();
+        };
+        el('query').oninput = render;
+        el('cancel').onclick = close;
+        modal.onclick = e => { if (e.target === modal) close(); };
+        modal.onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+        el('ok').onclick = () => {
+            if (!selected.size) return;
+            try {
+                const report = saveToDestinations({scope,selected:{[role]:[destination]}},{[role]:[...selected]});
+                ui.wFilter = {q:'',cat:'all',style:'all',season:'all'};
+                close();
+                renderWardrobePanel();
+                showToast(report);
+            } catch(error) { close(); showToast(error.message); }
+        };
+        render();
+    }
+
+    // 新预设先保留在弹窗中。确认并取得有效衣服后再持久化，取消或生成失败不留空预设。
+    let cancelDestinations = null;
+    function chooseDestinations(roles, action, counts = {}) {
+        cancelDestinations?.();
+        const scope = chatKey();
+        const live = getLiveContext();
+        const overlay = document.getElementById('cw-modal-overlay');
+        const modal = document.createElement('div');
+        modal.className = 'cw-submodal-backdrop';
+        modal.innerHTML = `<div class="cw-submodal" role="dialog" aria-modal="true" aria-label="选择衣柜预设">
+            <div class="cw-section-title">保存到预设 <span class="cw-status-badge">可多选</span></div>
+            ${roles.map(role => `<div class="cw-dest-group">
+                <strong>${role === 'user' ? '我的' : '角色'} · ${escapeHtml(live[role].name)}${counts[role] ? ' · '+counts[role]+' 套' : ''}</strong>
+                <div class="cw-dest-options" id="cw-dests-${role}"></div>
+                <div class="cw-preset-bar">
+                    <input class="cw-input" type="text" maxlength="32" id="cw-new-dest-${role}" placeholder="新预设名称">
+                    <button class="cw-btn cw-btn-soft cw-btn-xs" type="button" id="cw-create-dest-${role}">新建并勾选</button>
+                </div>
+            </div>`).join('')}
+            <div class="cw-setting-hint" id="cw-dest-info" role="status"></div>
+            <div class="cw-preset-bar cw-dest-actions">
+                <button class="cw-btn cw-btn-ghost cw-btn-sm" id="cw-dest-cancel" type="button">取消</button>
+                <button class="cw-btn cw-btn-primary cw-btn-sm" id="cw-dest-ok" type="button">${action}</button>
+            </div>
+        </div>`;
+        overlay.appendChild(modal);
+        const find = id => modal.querySelector('#cw-' + id);
+        const info = find('dest-info');
+        const choices = {};
+        function update() {
+            const total = roles.reduce((sum,r)=>sum+choices[r].filter(x=>x.checked).length,0);
+            info.textContent = '已选 ' + total + ' 个预设，按预设分别去重。';
+        }
+        for (const role of roles) {
+            const store = presetStore(role);
+            const list = choices[role] = availablePresets(role).map(x => ({
+                id:x.id, name:x.name, checked:x.id === store.active
+            }));
+            const box = find('dests-' + role);
+            const field = find('new-dest-' + role);
+            const render = () => {
+                box.innerHTML = list.map((x,i) => `<label>
+                    <input type="checkbox" id="cw-dest-${role}-${i}" ${x.checked ? 'checked' : ''}>
+                    <span>${escapeHtml(x.name)}${x.fresh ? ' · 新' : ''}</span>
+                </label>`).join('');
+                list.forEach((x,i) => {
+                    find('dest-' + role + '-' + i).onchange = e => { x.checked = e.target.checked; update(); };
+                });
+            };
+            render();
+            const create = () => {
+                const name = field.value.trim();
+                const error = validatePresetName(name,list);
+                if (error) { info.textContent = error; return false; }
+                list.push({id:generateId(),name,checked:true,fresh:true});
+                field.value = '';
+                render();
+                box.scrollTop = box.scrollHeight;
+                update();
+                return true;
+            };
+            find('create-dest-' + role).onclick = create;
+            field.onkeydown = e => {
+                if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); create(); }
+            };
+        }
+        update();
+        return new Promise(resolve => {
+            function finish(selection) {
+                cancelDestinations = null;
+                modal.remove();
+                resolve(selection);
+            }
+            cancelDestinations = () => finish(null);
+            find('dest-cancel').onclick = cancelDestinations;
+            modal.onclick = e => { if (e.target === modal) finish(null); };
+            modal.onkeydown = e => {
+                if (e.key === 'Escape') { e.stopPropagation(); finish(null); }
+            };
+            find('dest-ok').onclick = () => {
+                if (scope !== chatKey()) { showToast('衣柜已变化，请重新选择'); finish(null); return; }
+                const selected = {};
+                for (const role of roles) {
+                    if (find('new-dest-' + role).value.trim()) {
+                        info.textContent = '请先点「新建并勾选」，或清空未提交的名称。';
+                        return;
+                    }
+                    selected[role] = choices[role].filter(x => x.checked);
+                    if (!selected[role].length) {
+                        info.textContent = '请为「' + live[role].name + '」至少选择一个预设';
+                        return;
+                    }
+                }
+                finish({scope,selected});
+            };
+        });
+    }
+
+    // 每个目标单独判重，预设之间不共享对象或 ID。所有目标校验通过后再写入。
+    function saveToDestinations(plan, batches) {
+        if (plan.scope !== chatKey()) throw Error('已切换人物或预设，请重新操作');
+        const s = getSettings(), writes = [];
+        let added = 0, skipped = 0;
+        const key = outfitImportKey;
+        for (const [role,targets] of Object.entries(plan.selected)) {
+            const store = presetStore(role);
+            for (const target of targets) {
+                const preset = target.fresh ? {id:target.id,name:target.name,items:[]} :
+                    store.entries.find(x=>x.id === target.id);
+                if ((!target.id && store.baseDeleted) || (target.id && (!preset || (target.fresh && validatePresetName(target.name,availablePresets(role)))))) {
+                    throw Error('预设已变化，请重新选择');
+                }
+                const arr = preset ? preset.items : defaultWardrobe(role);
+                const seen = new Set((preset ? arr : defaultOutfits(role)).map(key));
+                const items = [];
+                for (const input of batches[role]) {
+                    const item = normalizeOutfit({...input,id:generateId()});
+                    if (!item.name) continue;
+                    if (seen.has(key(item))) { skipped++; continue; }
+                    seen.add(key(item));
+                    items.push(item);
+                }
+                writes.push({role,store,preset,arr,items,fresh:target.fresh});
+                added += items.length;
+            }
+        }
+        for (const {store,preset,arr,items,fresh} of writes) {
+            if (!items.length) continue;
+            if (fresh) store.entries.push(preset);
+            for (const it of items) {
+                if (!s.categories.includes(it.category)) s.categories.push(it.category);
+                if (!s.styles.includes(it.style)) s.styles.push(it.style);
+            }
+            for (let i=items.length-1;i>=0;i--) arr.unshift(items[i]);
+        }
+        saveSettings();
+        return '已向 ' + writes.filter(x=>x.items.length).length + ' 个预设新增共 ' + added + ' 套' +
+            (skipped ? '，跳过重复 ' + skipped + ' 套' : '');
+    }
+
+
     function getWardrobeArray(roleKey) {
+        return currentPreset(roleKey)?.items ?? defaultWardrobe(roleKey);
+    }
+
+    function defaultWardrobe(roleKey) {
         const s = getSettings();
         if (roleKey === 'user') {
             const k = getUserWardrobeKey();
@@ -662,7 +1009,34 @@
             s.states[ck].char = ensureRoleSubState(s.states[ck].char);
             delete s.states[ck].forceSwapOnce;
         }
-        return s.states[ck];
+        const state = s.states[ck];
+        const live = getLiveContext();
+        // 保存的衣服继续按原键存放。更换人设或款式偏好后，清掉不再适用的临时指令。
+        const contextId = chatKey(live,false);
+        if (state.contextId !== contextId) {
+            state.user = ensureRoleSubState(null);
+            state.char = ensureRoleSubState(null);
+            delete state.pending;
+            state.lastInstruction = state.lastRollTag = '';
+            state.lastSyncStatus = '尚未同步';
+            state.contextId = contextId;
+        }
+        state.presetIds ??= {};
+        for (const role of ['user','char']) {
+            const next = presetStore(role).active;
+            if ((state.presetIds[role] || '') === next) continue;
+            state.presetIds[role] = next;
+            state[role] = ensureRoleSubState(null);
+            state.lastInstruction = state.lastRollTag = '';
+            state.lastSyncStatus = '下次抽签时生效';
+            delete state.pending;
+        }
+        if (state.lastMode !== s.imageMode) {
+            state.lastMode = s.imageMode;
+            state.lastInstruction = state.lastRollTag = '';
+            state.lastSyncStatus = '下次抽签时生效';
+        }
+        return state;
     }
 
     function showToast(msg) {
@@ -747,8 +1121,12 @@
         return txt;
     }
 
-    function listOutfits(role) {
-        const own = getWardrobeArray(role);
+    function allOutfits(role) {
+        return currentPreset(role)?.items ?? defaultOutfits(role);
+    }
+
+    function defaultOutfits(role) {
+        const own = defaultWardrobe(role);
         const s = getSettings();
         if (s.useBuiltins === false) return own;
         const hidden = new Set(s.hiddenDefaults?.[getRolePrefKey(role)] || []);
@@ -768,35 +1146,96 @@
         return role === 'user' ? 'user:' + (live.user.avatarId || live.user.name) : 'char:' + live.char.key;
     }
 
+    // 仅基于该人物自己的字段推断。配角、伴侣和对方人设中的性别不作证据。
+    function fitValue(v) {
+        const text = String(v || '').toLowerCase().trim();
+        if (/^(男|男性|男生|男装|男款|男士|male|man|men|m)$/.test(text)) return '男';
+        if (/^(女|女性|女生|女装|女款|女士|female|woman|women|f)$/.test(text)) return '女';
+        if (/^(通|通用|中性|男女通用|unisex|neutral|不限)$/.test(text)) return '通';
+        return '';
+    }
+
     function genderOf(role, live) {
         const person = live[role];
         const override = getSettings().genderPrefs?.[genderKey(role, live)];
         if (['男','女','不限'].includes(override)) return override;
-        if (person.isGroup) return '不限';
-        const src = [person.description, ...(person.tags || [])].join('\n');
-        const explicit = [...src.matchAll(/(?:性别|gender|sex)["'\s：:=【】]*([男女]|female\b|male\b)/gi)];
-        const markers = explicit.length ? explicit.map(m => m[1]) :
-            (src.match(/男性|女性|男生|女生|男人|女人|男孩|女孩|(?:^|\s)[男女](?=\s|$|[，。,【】])|\b(?:male|female|man|woman)\b/gi) || []);
-        if (!markers.length) {
-            const pronouns = src.match(/他(?!们)|她(?!们)|\b(?:she|he)\b/gi) || [];
-            if (pronouns.length >= 2) for (const word of pronouns) markers.push(/他|^he$/i.test(word) ? '男' : '女');
+        if (person.isGroup) return '通';
+        const direct = fitValue(person.declaredFit);
+        if (direct) return direct;
+        const label = role === 'char' ? 'char' : 'user';
+        const markers = new Set();
+        const own = [person.name,'{{'+label+'}}',label,role === 'char' ? '角色' : '玩家'].filter(Boolean);
+        const fields = String(person.description || '').split(/[\n，,；;。|]/);
+        let other = false;
+        for (let line of fields) {
+            line = line.trim().replace(/^[\s*#>\-【\[{"']+/,'').replace(/[*"']/g,'').trim();
+            if (!line) continue;
+            if ((role === 'char' ? /^(?:user|玩家|用户)/i : /^(?:char|角色)/i).test(line) ||
+                /^(?:配角|家人|关系网|伴侣|恋人|妻子|丈夫|妹妹|姐姐|哥哥|弟弟|朋友|母亲|父亲|NPC|其他人物)/i.test(line)) { other = true; continue; }
+            if (/^(?:姓名|名字|name)\s*[:：=]/i.test(line)) {
+                other = !own.some(x => line.toLowerCase().includes(x.toLowerCase()));
+                continue;
+            }
+            const who = own.find(x => line.toLowerCase().startsWith(x.toLowerCase()));
+            if (who) {
+                line = line.slice(who.length).replace(/^[\s}:：的、\-]+/,'');
+                other = false;
+            }
+            if (other) continue;
+            const match = line.match(/^(?:(?:性别|gender|sex)[\s:：=【】\[\]]*|(?:是|为)(?:一个|一名|一位)?\s*)?(男(?:性|生|人|孩|士)?|女(?:性|生|人|孩|士)?|female\b|male\b|woman\b|man\b)(?=$|[\s。\]】,，/；;]|性格|年龄|职业|身高)/i);
+            if (match) markers.add(/^(男|male|man)/i.test(match[1]) ? '男' : '女');
         }
-        const choices = new Set(markers.map(m => /男|^male$|^man$/i.test(m.trim()) ? '男' : '女'));
-        return choices.size === 1 ? [...choices][0] : '不限';
+        if (!markers.size) for (const tag of person.tags || []) {
+            const fit = fitValue(tag);
+            if (fit) markers.add(fit);
+        }
+        return markers.size === 1 ? [...markers][0] : '通';
+    }
+
+    // 对旧记录只在读取时推断，避免改写用户原始数据。
+    function guessedFit(item) {
+        const text = [item.name,item.desc,item.enTags].filter(Boolean).join(' ').replace(/_/g,' ');
+        if (/男女通用|男女同款|中性款|\bunisex\b/i.test(text)) return '通';
+        const male = /男装|男式|男款|男士|男用|\b(?:menswear|men'?s|male)\b/i.test(text);
+        const female = /女装|女式|女款|女士|女用|连衣裙|长裙|半身裙|短裙|吊带裙|百褶裙|礼裙|抹胸裙|裙装|襦裙|文胸|胸罩|比基尼|\b(?:womenswear|women'?s|female|dress(?! shirt| pants| shoes| socks)|skirt|bra|bikini)\b/i.test(text);
+        return male === female ? '' : male ? '男' : '女';
+    }
+
+    function outfitFit(item) {
+        return fitValue(item.fit) || fitValue(item.gender) || fitValue(item.sex) || guessedFit(item) || '通';
+    }
+
+    function matchesFit(item, fit) {
+        const kind = outfitFit(item);
+        return fit === '不限' || kind === '通' || kind === fit;
+    }
+
+    function fitLabel(fit) {
+        return fit === '通' ? '通用' : ['不限','自动'].includes(fit) ? fit : fit + '装';
+    }
+
+    function listOutfits(role, live = getLiveContext()) {
+        const fit = genderOf(role,live);
+        return allOutfits(role).filter(x => matchesFit(x, fit));
+    }
+
+    function wardrobeView(role) {
+        return ui.showAllFits ? allOutfits(role) : listOutfits(role);
     }
 
     function fitHint(role, live) {
         const gender = genderOf(role, live);
-        if (gender === '不限') return live[role].isGroup ? '按每位出场人物各自的人设分别设计' : '依人设选择合身款式，信息不足时用中性剪裁';
-        return gender === '男' ? '以男装为参考，考虑肩背、腰线与活动量' : '以女装为参考，考虑身形、腰线与活动量';
+        if (gender === '不限') return '款式不限，按该人物自己的设定选衣';
+        if (gender === '通') return live[role].isGroup ? '按各出场成员本人设定分别设计，不互换衣着' : '只选中性通用款，不从其他人物推断该人物性别';
+        return '该人物选用' + gender + '装或通用款，勿借用另一人物的衣物';
     }
+
 
     function rollForRole(role, live) {
         const s = getSettings();
         const state = getRoleState()[role];
         const pref = getPreferredStyles(role);
-        const gender = genderOf(role, live);
-        const outfits = listOutfits(role).filter(x => !x.fit || x.fit === '通' || x.fit === gender);
+        const outfits = listOutfits(role,live);
         if (state.nextMode === 'custom' && (state.nextCustomText || state.nextCustomId)) {
             const chosen = outfits.find(x => x.id === state.nextCustomId);
             const text = state.nextCustomText?.trim() || formatOutfit(chosen);
@@ -849,7 +1288,50 @@
         return preview.length ? '从以下候选中只选一套符合当前场景、时代和季节的服装。均不合适时，' + design + '\n' + pairs.join('\n') : design;
     }
 
+    // 正文模型负责生成原有绘图块。这里仅补充穿搭，不创建新触发词。
+    function worldPrompt(userRoll, charRoll, force, live) {
+        const s = getSettings();
+        const lines = [
+            '【衣柜 · 仅供已有生图世界书使用】',
+            '仅当原生图规则要求绘图时，才在原有提示词对应人物的服装部分应用下列信息。若本轮无需绘图，忽略本段。',
+            '遵循原规则的语言、标记、字段、顺序、次数和出图时机。不要另建图块，不输出本指令或候选清单，不要求在正文描写换装。',
+            '只为画面中已出场的人物分别选衣，不添加人物，不混用彼此穿搭。同场连续多图保持一致。保留原有外貌、动作、场景和构图。',
+            '优先级：剧情明确的当前衣着 > 本人自定义 > 以下抽签规则。',
+            force ? '强制换新：以新方案替换旧服装，避免叠加冲突的服装描述。' :
+                '普通抽签：同一场景没有换衣时延续已穿服装，换场、明确换衣或穿着未知时再选新方案。',
+            '世界观：' + live.era.label + '。季节：' + s.seasonLock + '。'
+        ];
+        for (const [role,plan] of [['user',userRoll],['char',charRoll]]) {
+            lines.push('■ ' + (role === 'user' ? '玩家' : '角色') + ' · ' + live[role].name + ' · ' + fitLabel(genderOf(role,live)));
+            if (s.includeCardContext) {
+                const excerpt = buildRoleExcerpt(role,100);
+                if (excerpt) lines.push('本人资料参考：' + excerpt);
+            }
+            lines.push(plan);
+        }
+        lines.push('只使用符合本场景的那一套，按原生图世界书的格式输出。没有触发生图时正常回复。');
+        return lines.join('\n');
+    }
+
+    // 只处理本扩展生成的常驻条目，避免旧缓存和正文补充指令同时生效。
+    function onLoreLoaded(payload) {
+        const s = getSettings();
+        if (!s || !payload) return;
+        const current = s.imageMode === 'world' ? '' : getRoleState().lastInstruction;
+        for (const list of [payload.globalLore,payload.characterLore,payload.chatLore,payload.personaLore]) {
+            if (!Array.isArray(list)) continue;
+            for (let i = list.length - 1; i >= 0; i--) {
+                const item = list[i];
+                if (item?.world !== WI_BOOK_NAME || String(item.uid) !== '0' ||
+                    item.comment !== '动态衣柜自动生成（请勿手动修改）') continue;
+                if (!s.enabled || s.imageMode === 'world' || !s.syncToWorldInfo || !current) list.splice(i,1);
+                else list[i] = {...item, content:current, disable:false};
+            }
+        }
+    }
+
     function buildInstructionText(userRoll, charRoll, force, tag, live) {
+        if (getSettings().imageMode === 'world') return worldPrompt(userRoll,charRoll,force,live);
         const s = getSettings();
         const lines = [
             '【动态衣柜 · 本轮穿搭裁决指令】' + tag,
@@ -860,7 +1342,7 @@
                 '普通抽签：同一连续场景且没有换衣情节时，沿用上轮实际穿搭，忽略新候选。仅在换场、换衣或穿着未知时启用新方案。'
         ];
         for (const [role,plan] of [['user',userRoll],['char',charRoll]]) {
-            lines.push('■ ' + live[role].name + (role === 'user' ? '（User）' : '（角色）'));
+            lines.push('■ ' + live[role].name + (role === 'user' ? '（User）' : '（角色）') + ' · ' + fitLabel(genderOf(role,live)));
             const excerpt = s.includeCardContext && buildRoleExcerpt(role,150);
             if (excerpt) lines.push('人设参考：' + excerpt);
             lines.push(plan);
@@ -874,13 +1356,15 @@
         const state = getRoleState();
         if (!ctx) return;
 
+        const worldMode = s.imageMode === 'world';
+        const activeText = s.enabled ? instructionText : '';
         state.lastInstruction = instructionText;
         if (rollTag) state.lastRollTag = rollTag;
 
         try {
-            if (ctx.chatMetadata) {
+            if (ctx.chatMetadata && (!worldMode || ctx.chatMetadata.variables?.cute_wardrobe)) {
                 if (!ctx.chatMetadata.variables) ctx.chatMetadata.variables = {};
-                ctx.chatMetadata.variables['cute_wardrobe'] = instructionText;
+                ctx.chatMetadata.variables['cute_wardrobe'] = worldMode ? '' : activeText;
                 if (typeof ctx.saveMetadata === 'function') ctx.saveMetadata();
             }
         } catch (e) {
@@ -889,17 +1373,25 @@
 
         try {
             if (typeof ctx.setExtensionPrompt === 'function') {
-                if (s.enabled && s.injectToMainPrompt && instructionText) {
+                if (worldMode) {
+                    ctx.setExtensionPrompt(PROMPT_KEY, activeText, 1, 0, false, 0);
+                    state.lastSyncStatus = activeText ? '已为正文模型补充穿搭' : '本轮未注入穿搭';
+                } else if (s.enabled && s.injectToMainPrompt && instructionText) {
                     const mainNote = `${instructionText}\n（给正文模型的提示：请在不打断剧情的前提下，自然带过本轮换装或穿着细节。）`;
                     ctx.setExtensionPrompt(PROMPT_KEY, mainNote, 1, 0, false, 0);
                 } else {
                     ctx.setExtensionPrompt(PROMPT_KEY, '', 1, 0, false, 0);
                 }
-            }
+            } else if (worldMode) state.lastSyncStatus = '正文提示接口不可用，请检查酒馆版本';
         } catch (e) {
+            if (worldMode) state.lastSyncStatus = '正文提示写入异常，请检查酒馆控制台';
             console.warn('[WardrobeStudio] setExtensionPrompt 失败:', e);
         }
 
+        if (worldMode) {
+            saveSettings();
+            return;
+        }
         if (s.syncToWorldInfo) {
             try {
                 const headers = typeof ctx.getRequestHeaders === 'function'
@@ -973,13 +1465,16 @@
     let syncQueue = Promise.resolve();
     function enqueueSync(text, tag) {
         const key = chatKey();
-        const run = () => key === chatKey() ? syncInstructionToST(text,tag) : undefined;
+        const mode = getSettings().imageMode;
+        const run = () => key === chatKey() && mode === getSettings().imageMode ? syncInstructionToST(text,tag) : undefined;
         syncQueue = syncQueue.then(run,run);
         return syncQueue;
     }
-    function chatKey() {
+    function chatKey(live = getLiveContext(), includePresets = true) {
         const ctx = getSTContext();
-        return JSON.stringify([getCharKey(),ctx.getCurrentChatId?.() || ctx.chatId || '',genderKey('user',getLiveContext())]);
+        return JSON.stringify([live.char.key,ctx.getCurrentChatId?.() || ctx.chatId || '',
+            genderKey('user',live),genderOf('user',live),genderOf('char',live),getSettings().userWardrobeMode,
+            ...(includePresets ? [presetStore('user').active,presetStore('char').active] : [])]);
     }
     function clearPending() {
         delete getRoleState().pending;
@@ -1130,7 +1625,9 @@
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onerror = () => reject(new Error('读取图片失败'));
-            reader.onload = () => {
+            fileInp.value = '';
+            reader.onerror = () => showToast('文件读取失败');
+            reader.onload = async () => {
                 const img = new Image();
                 img.onerror = () => reject(new Error('图片解码失败，请换用 JPG/PNG 图片'));
                 img.onload = () => {
@@ -1166,6 +1663,7 @@
             '你是一位专业的服装造型与生图提示词助手。请只分析图片中的【服装、鞋袜与配饰】，忽略背景、水印与人物身份/长相/发型（发饰/头饰/帽子除外）。',
             '严格输出一个 JSON 对象，不要附加任何解释或多余文字：',
             '{',
+            '  "fit": "仅根据衣物款式填 男、女 或 通，无法判断填通，不判断照片中人物性别",',
             '  "name": "简短中文穿搭名称（10-20字，概括颜色与主款式）",',
             '  "desc": "细腻准确的中文描述（面料材质、剪裁版型、叠穿层次、领口袖口细节、配色、鞋袜与配饰）",',
             `  "category": "从以下类别选最匹配的一个：${s.categories.join('、')}",`,
@@ -1182,6 +1680,7 @@
         const parsed = extractJsonFromText(rawReply, false);
         if (parsed && (parsed.name || parsed.desc)) {
             return normalizeOutfit({
+                fit: guessedFit(parsed) || fitValue(parsed.fit),
                 name: parsed.name || '图片识别穿搭',
                 desc: parsed.desc || '',
                 category: s.categories.includes(parsed.category) ? parsed.category : s.categories[0],
@@ -1205,6 +1704,7 @@
         const liveCtx = getLiveContext();
         const includeEn = !!s.visionApi?.includeEnglishTags;
 
+        const targetFit = genderOf(targetRole,liveCtx);
         const targetName = targetRole === 'user' ? liveCtx.user.name : liveCtx.char.name;
         const targetInfo = targetRole === 'user'
             ? (liveCtx.user.description || '（当前 User Persona 未填写详细描述，请结合对方角色卡的时代与氛围设计）')
@@ -1244,6 +1744,7 @@
             '',
             `输出要求：严格只输出一个 JSON 数组（长度为 ${count}），不要附加解释文字，每项格式：`,
             `{`,
+            `  "fit": "款式填男、女或通。当前对象：${fitLabel(targetFit)}。只参考目标本人，不借用环境参考中其他人物的性别。",`,
             `  "name": "简短中文名称（8-18字，含主色与款式）",`,
             `  "desc": "具体中文细节（材质、版型、层叠、配饰与鞋履，避免空洞形容词）",`,
             `  "category": "类别名（严格取自可用列表）",`,
@@ -1262,7 +1763,11 @@
         const results = [];
         for (const raw of arr) {
             if (!raw || !raw.name) continue;
+            const explicit = fitValue(raw.fit) || fitValue(raw.gender);
+            const guess = guessedFit(raw);
+            if ([explicit,guess].some(f => f && !matchesFit({fit:f},targetFit))) continue;
             results.push(normalizeOutfit({
+                fit: guess || explicit || (targetFit === '不限' ? '通' : targetFit),
                 name: raw.name,
                 desc: raw.desc || '',
                 category: s.categories.includes(raw.category) ? raw.category : (chosenCats[0] || s.categories[0]),
@@ -1271,7 +1776,7 @@
                 enTags: includeEn ? String(raw.enTags || '') : ''
             }));
         }
-        if (results.length === 0) throw new Error('未能解析出有效穿搭条目');
+        if (results.length === 0) throw new Error('没有符合当前款式的有效条目，请检查「分类风格」里的穿搭设置');
         return results;
     }
 
@@ -1335,7 +1840,7 @@
         overlay.id = 'cw-modal-overlay';
         overlay.setAttribute('data-cw-theme', getSettings().theme || 'slate');
         overlay.innerHTML = `
-            <div id="cw-modal-card">
+            <div id="cw-modal-card" role="dialog" aria-modal="true" aria-label="衣柜 Studio" tabindex="-1">
                 <div class="cw-header">
                     <div class="cw-brand">
                         <div class="cw-brand-mark">${ICONS.hanger}</div>
@@ -1388,27 +1893,47 @@
             btn.addEventListener('click', () => {
                 ui.editRole = '';
                 overlay.querySelector('.cw-body').scrollTop = 0;
+                ui.showAllFits = false;
+                ui.managePresets = false;
                 ui.activeTab = btn.getAttribute('data-tab');
                 renderActiveTab();
             });
         });
     }
 
+    // 打开期间只让聊天输入框暂时失去焦点，不修改草稿或衣柜内的输入控件。
+    let suspendedComposer = null;
+
     function openModal() {
         createModalShell();
         ui.editRole = '';
+        ui.showAllFits = false;
         applyTheme();
         const s = getSettings();
         ui.reveal.user = s.revealDrawResult;
         ui.reveal.char = s.revealDrawResult;
         ui.reveal.preview = false;
         renderActiveTab();
-        document.getElementById('cw-modal-overlay').classList.add('cw-open');
+        const overlay = document.getElementById('cw-modal-overlay');
+        const composer = document.getElementById('send_textarea');
+        if (composer && document.activeElement === composer) composer.blur();
+        if (composer && 'inert' in composer && !composer.inert) {
+            composer.inert = true;
+            suspendedComposer = composer;
+        }
+        overlay.classList.add('cw-open');
+        overlay.querySelector('#cw-modal-card').focus({ preventScroll: true });
     }
 
     function closeModal() {
+        cancelDestinations?.();
+        ui.managePresets = false;
         const el = document.getElementById('cw-modal-overlay');
         if (el) el.classList.remove('cw-open');
+        if (suspendedComposer) {
+            suspendedComposer.inert = false;
+            suspendedComposer = null;
+        }
     }
 
     function renderActiveTab() {
@@ -1556,6 +2081,12 @@
     }
 
     function guideHtml() {
+        if (getSettings().imageMode === 'world') return `<details class="cw-guide"><summary>新手指引</summary>
+            <p>保留原生图世界书和配套的提示词识别规则。关闭智绘姬独立生成提示词的功能，保留原有出图后端。</p>
+            <p>此模式无需挂载「${WI_BOOK_NAME}」。如旧版酒馆仍有重复提示，请在全局世界书取消勾选这一项。</p>
+            <p>正常聊天即可。「抽签」保留同场景衣着，「强制换新」替换旧衣服。原规则不要求出图时不会额外要求出图。</p>
+            <small>同步状态 · ${escapeHtml(getRoleState().lastSyncStatus)}</small>
+        </details>`;
         return `<details class="cw-guide"><summary>新手指引</summary>
             <ol>
                 <li>打开角色对话，在看板点一次「抽签」。</li>
@@ -1709,7 +2240,16 @@
             if (ui.customVision[role] !== task || key !== chatKey()) return;
             const result = await analyzeOutfitImage(data);
             if (ui.customVision[role] !== task || key !== chatKey()) return;
-            if (task.save) getWardrobeArray(role).unshift(normalizeOutfit(result));
+            if (task.save) {
+                const plan = await chooseDestinations([role],'保存并指定');
+                if (ui.customVision[role] !== task || key !== chatKey()) return;
+                if (!plan) {
+                    ui.customVision[role] = null;
+                    renderBoardPanel();
+                    return;
+                }
+                saveToDestinations(plan,{[role]:[result]});
+            }
             setCustom(role,result);
             showToast('已指定识图穿搭');
         } catch (err) {
@@ -1728,7 +2268,17 @@
         const s = getSettings();
         const liveCtx = getLiveContext();
         const side = ui.wardrobeSide;
-        const activeList = listOutfits(side);
+        const scope = chatKey(liveCtx);
+        if (ui.scope !== scope) {
+            ui.scope = scope;
+            ui.managePresets = false;
+            ui.showAllFits = false;
+            ui.showAddDrawerVision = null;
+            ui.addDrawerOpen = false;
+            ui.genDrawerOpen = false;
+        }
+        const activeList = wardrobeView(side);
+        const targetFit = genderOf(side,liveCtx);
 
         const wf = ui.wFilter;
         const filtered = fuzzyFilterOutfits(activeList, wf.q, wf.cat, wf.style, wf.season);
@@ -1771,7 +2321,7 @@
                 <div style="display:flex; justify-content:flex-end; gap:8px;">
                     <button type="button" class="cw-btn cw-btn-ghost cw-btn-sm" id="cw-cancel-gen">取消</button>
                     <button type="button" class="cw-btn cw-btn-primary cw-btn-sm" id="cw-run-gen" ${gs.busy ? 'disabled' : ''}>
-                        ${gs.busy ? `${ICONS.loader}<span>生成中…</span>` : `${ICONS.sparkle}<span>读取卡片并生成</span>`}
+                        ${gs.busy ? `${ICONS.loader}<span>生成中…</span>` : `${ICONS.sparkle}<span>选择预设并生成</span>`}
                     </button>
                 </div>
             </div>
@@ -1829,20 +2379,26 @@
                 <div class="cw-form-grid-2">
                     <div>
                         <label class="cw-field-label">穿搭名称 *</label>
-                        <input type="text" class="cw-input" id="cw-add-name" placeholder="例：黑色法式蕾丝边内衣套装" value="${escapeHtml(pre.name || '')}">
+                        <input type="text" class="cw-input" id="cw-add-name" placeholder="例：深蓝色短外套配长裤" value="${escapeHtml(pre.name || '')}">
                     </div>
                     <div>
                         <label class="cw-field-label">参考英文 Tag（选填，识图/AI自动生成）</label>
-                        <input type="text" class="cw-input" id="cw-add-entags" placeholder="例：black lace lingerie, satin robe" value="${escapeHtml(pre.enTags || '')}">
+                        <input type="text" class="cw-input" id="cw-add-entags" placeholder="例：navy jacket, trousers" value="${escapeHtml(pre.enTags || '')}">
                     </div>
                 </div>
                 <div>
+                    <label class="cw-field-label">适用款式</label>
+                    <select id="cw-add-fit" class="cw-select">
+                        ${['通','男','女'].map(x=>`<option value="${x}" ${(pre.fit || (targetFit === '不限' ? '通' : targetFit)) === x ? 'selected' : ''}>${fitLabel(x)}</option>`).join('')}
+                    </select>
+                </div>
+                <div>
                     <label class="cw-field-label">材质与细节描写（选填）</label>
-                    <input type="text" class="cw-input" id="cw-add-desc" placeholder="例：细肩带半杯剪裁，轻薄透气网纱拼接，配丝绸晨袍" value="${escapeHtml(pre.desc || '')}">
+                    <input type="text" class="cw-input" id="cw-add-desc" placeholder="例：袖口有窄边，搭配棕色短靴" value="${escapeHtml(pre.desc || '')}">
                 </div>
                 <div style="display:flex; justify-content:flex-end; gap:8px;">
                     <button type="button" class="cw-btn cw-btn-ghost cw-btn-sm" id="cw-cancel-add">取消</button>
-                    <button type="button" class="cw-btn cw-btn-primary cw-btn-sm" id="cw-save-add">保存到当前衣柜</button>
+                    <button type="button" class="cw-btn cw-btn-primary cw-btn-sm" id="cw-save-add">选择预设并保存</button>
                 </div>
             </div>
         ` : '';
@@ -1857,12 +2413,17 @@
                 </button>
             </div>
 
+            ${presetsHtml(side)}
             <div class="cw-toolbar">
                 <div class="cw-toolbar-left">
                     <button type="button" class="cw-btn cw-btn-primary cw-btn-sm" id="cw-open-add">${ICONS.plus}<span>新增 / 识图</span></button>
                     <button type="button" class="cw-btn cw-btn-soft cw-btn-sm" id="cw-open-gen">${ICONS.sparkle}<span>AI 生成</span></button>
                 </div>
                 <div class="cw-toolbar-right">
+                    ${targetFit === '不限' ? '' : `<select class="cw-select" style="width:auto;font-size:12px;padding:4px 6px" id="cw-view-fit" aria-label="查看款式">
+                        <option value="matched">${targetFit === '通' ? '通用款' : fitLabel(targetFit)+'及通用'}</option>
+                        <option value="all" ${ui.showAllFits ? 'selected' : ''}>全部款式</option>
+                    </select>`}
                     <button type="button" class="cw-btn cw-btn-ghost cw-btn-sm" id="cw-export-btn" title="只导出自己添加或编辑的款式">导出个人款</button>
                     <button type="button" class="cw-btn cw-btn-ghost cw-btn-sm" id="cw-import-btn">导入 JSON</button>
                     <input type="file" id="cw-import-file" accept=".json" style="display:none;">
@@ -1896,8 +2457,15 @@
             </div>
         `;
 
+        bindPresets(panel,side,scope);
+        panel.querySelector('#cw-view-fit')?.addEventListener('change',e => {
+            ui.showAllFits = e.target.value === 'all';
+            renderWardrobePanel();
+        });
         panel.querySelectorAll('.cw-seg-btn[data-side]').forEach(btn => {
             btn.addEventListener('click', () => {
+                ui.showAllFits = false;
+                ui.managePresets = false;
                 ui.wardrobeSide = btn.getAttribute('data-side');
                 ui.addDrawerOpen = false;
                 ui.genDrawerOpen = false;
@@ -1931,26 +2499,17 @@
         });
         panel.querySelector('#cw-run-gen')?.addEventListener('click', async () => {
             if (ui.genState.busy) return;
+            const plan = await chooseDestinations([side],'确认生成');
+            if (!plan || scope !== chatKey()) return;
             ui.genState.busy = true;
             ui.genState.error = '';
             ui.genState.lastAdded = '';
             renderWardrobePanel();
             try {
-                const arr = getWardrobeArray(side);
                 const items = await generateOutfitsFromCurrentCard(side, ui.genState.count, ui.genState.cats, ui.genState.hint.trim());
-                const seen = new Set(arr.map(x => `${x.category}||${x.name}`));
-                let added = 0;
-                for (const it of items) {
-                    const key = `${it.category}||${it.name}`;
-                    if (!seen.has(key)) {
-                        seen.add(key);
-                        arr.unshift(it);
-                        added++;
-                    }
-                }
-                saveSettings();
+                if (scope !== chatKey()) throw Error('人物或穿搭设置已变化，请重新生成');
+                ui.genState.lastAdded = saveToDestinations(plan,{[side]:items});
                 ui.genState.busy = false;
-                ui.genState.lastAdded = `已根据当前${side === 'user' ? ' User 人设' : '角色卡'}新增 ${added} 套专属穿搭`;
                 showToast(ui.genState.lastAdded);
             } catch (err) {
                 ui.genState.busy = false;
@@ -1971,16 +2530,19 @@
         panel.querySelector('#cw-drawer-vision-file')?.addEventListener('change', async (e) => {
             const file = e.target.files?.[0];
             if (!file) return;
-            ui.showAddDrawerVision = { thumb: '', busy: true, status: '正在压缩图片…', error: '', result: null };
+            const task = ui.showAddDrawerVision = { thumb: '', busy: true, status: '正在压缩图片…', error: '', result: null };
             renderWardrobePanel();
             try {
                 const dataUrl = await compressImageToDataUrl(file);
-                ui.showAddDrawerVision = { thumb: dataUrl, busy: true, status: '正在调用 AI 识别穿搭…', error: '', result: null };
+                if (ui.showAddDrawerVision !== task || scope !== chatKey()) return;
+                Object.assign(task,{thumb:dataUrl,status:'正在调用 AI 识别穿搭…'});
                 renderWardrobePanel();
                 const res = await analyzeOutfitImage(dataUrl);
+                if (ui.showAddDrawerVision !== task || scope !== chatKey()) return;
                 ui.showAddDrawerVision = { thumb: dataUrl, busy: false, status: '', error: '', result: res };
                 showToast(`已识别：${res.name}`);
             } catch (err) {
+                if (ui.showAddDrawerVision !== task || scope !== chatKey()) return;
                 ui.showAddDrawerVision = { thumb: ui.showAddDrawerVision?.thumb || '', busy: false, status: '', error: err.message || '识图失败', result: null };
             }
             renderWardrobePanel();
@@ -1988,10 +2550,12 @@
 
         panel.querySelector('#cw-clear-drawer-vision')?.addEventListener('click', () => { ui.showAddDrawerVision = null; renderWardrobePanel(); });
 
-        panel.querySelector('#cw-save-add')?.addEventListener('click', () => {
+        panel.querySelector('#cw-save-add')?.addEventListener('click', async () => {
             const name = panel.querySelector('#cw-add-name').value.trim();
             if (!name) { showToast('请填写穿搭名称'); return; }
+            if (scope !== chatKey()) return showToast('已切换人物，请重新添加');
             const item = normalizeOutfit({
+                fit: panel.querySelector('#cw-add-fit').value,
                 category: panel.querySelector('#cw-add-cat').value,
                 style: panel.querySelector('#cw-add-style').value,
                 season: panel.querySelector('#cw-add-season').value,
@@ -1999,16 +2563,19 @@
                 desc: panel.querySelector('#cw-add-desc').value.trim(),
                 enTags: panel.querySelector('#cw-add-entags').value.trim()
             });
-            getWardrobeArray(side).unshift(item);
-            saveSettings();
-            ui.addDrawerOpen = false;
-            ui.showAddDrawerVision = null;
-            showToast(`已保存：${item.name}`);
+            const plan = await chooseDestinations([side],'保存');
+            if (!plan) return;
+            try {
+                const report = saveToDestinations(plan,{[side]:[item]});
+                ui.addDrawerOpen = false;
+                ui.showAddDrawerVision = null;
+                showToast(report + (matchesFit(item,targetFit) ? '' : '，可在「全部款式」查看'));
+            } catch (error) { showToast(error.message); return; }
             renderWardrobePanel();
         });
 
         const refreshList = () => {
-            const list = listOutfits(side);
+            const list = wardrobeView(side);
             const f = fuzzyFilterOutfits(list, ui.wFilter.q, ui.wFilter.cat, ui.wFilter.style, ui.wFilter.season);
             const container = panel.querySelector('#cw-outfit-list-container');
             if (container) {
@@ -2024,7 +2591,7 @@
         bindWardrobeCardActions(panel, side);
 
         panel.querySelector('#cw-export-btn')?.addEventListener('click', () => {
-            const exportData = getWardrobeArray(side).map(({id,...x}) => ({owner:side,...x}));
+            const exportData = getWardrobeArray(side).map(({id,...x}) => ({owner:side,...x,fit:outfitFit(x)}));
             if (!exportData.length) return showToast('还没有个人款，内置款无需重复导出');
             const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
@@ -2042,34 +2609,27 @@
             const file = e.target.files?.[0];
             if (!file) return;
             const reader = new FileReader();
-            reader.onload = () => {
+            fileInp.value = '';
+            reader.onerror = () => showToast('文件读取失败');
+            reader.onload = async () => {
+                if (scope !== chatKey()) return showToast('已切换人物，请重新导入');
                 try {
-                    const data = JSON.parse(reader.result);
-                    if (!Array.isArray(data)) throw new Error('JSON 须为数组格式');
-                    const uArr = getWardrobeArray('user');
-                    const cArr = getWardrobeArray('char');
-                    const uSeen = new Set(listOutfits('user').map(x => `${x.category}||${x.name}`));
-                    const cSeen = new Set(listOutfits('char').map(x => `${x.category}||${x.name}`));
-                    let uAdded = 0, cAdded = 0;
-
+                    const data = JSON.parse(String(reader.result).replace(/^\uFEFF/,''));
+                    if (!Array.isArray(data)) throw Error('JSON 须为数组格式');
+                    const batches = {user:[],char:[]};
                     for (const raw of data) {
-                        if (!raw || !raw.name) continue;
-                        const norm = normalizeOutfit({...raw,id:generateId()});
-                        if (!s.categories.includes(norm.category)) s.categories.push(norm.category);
-                        if (!s.styles.includes(norm.style)) s.styles.push(norm.style);
-                        const targetOwner = (raw.owner === 'user' || raw.owner === 'char') ? raw.owner : side;
-                        const key = `${norm.category}||${norm.name}`;
-                        if (targetOwner === 'user') {
-                            if (!uSeen.has(key)) { uSeen.add(key); uArr.push(norm); uAdded++; }
-                        } else {
-                            if (!cSeen.has(key)) { cSeen.add(key); cArr.push(norm); cAdded++; }
-                        }
+                        if (typeof raw?.name !== 'string' || !raw.name.trim()) continue;
+                        const owner = ['user','char'].includes(raw.owner) ? raw.owner : side;
+                        batches[owner].push(raw);
                     }
-                    saveSettings();
-                    showToast(`导入完成：User +${uAdded} 套，角色 +${cAdded} 套`);
+                    const roles = ['user','char'].filter(role => batches[role].length);
+                    if (!roles.length) throw Error('未找到有名称的穿搭');
+                    const plan = await chooseDestinations(roles,'确认导入',{user:batches.user.length,char:batches.char.length});
+                    if (!plan) return;
+                    showToast(saveToDestinations(plan,batches));
                     renderWardrobePanel();
-                } catch (_) {
-                    showToast('导入失败：JSON 格式不正确');
+                } catch (error) {
+                    showToast(error instanceof SyntaxError ? '导入失败：JSON 格式不正确' : error.message);
                 }
             };
             reader.readAsText(file);
@@ -2082,7 +2642,7 @@
         const select = (role, label) => {
             const value = s.genderPrefs?.[genderKey(role,live)] || '自动';
             return `<label>${label}<select class="cw-select cw-fit" data-role="${role}">
-                ${['自动','男','女','不限'].map(x => `<option value="${x}" ${value === x ? 'selected' : ''}>${x === '自动' && value === x ? '自动 · ' + genderOf(role,live) : x}</option>`).join('')}
+                ${['自动','男','女','不限'].map(x => `<option value="${x}" ${value === x ? 'selected' : ''}>${x === '自动' && value === x ? '自动 · ' + fitLabel(genderOf(role,live)) : fitLabel(x)}</option>`).join('')}
             </select></label>`;
         };
         return `<div class="cw-section-card cw-fit-grid">
@@ -2099,7 +2659,7 @@
     function renderWardrobeListHtml(items, side) {
         const f = ui.wFilter;
         const grouped = !f.q.trim() && [f.cat,f.style,f.season].every(x => x === 'all');
-        if (!items.length) return '<div class="cw-empty-state">' + (grouped ? '暂无穿搭，可新增或导入。' : '没有匹配的穿搭。') + '</div>';
+        if (!items.length) return '<div class="cw-empty-state">' + (grouped ? '当前预设暂无匹配款式，可新增或导入。' : '没有匹配的穿搭。') + '</div>';
         if (!grouped) return outfitCards(items,side);
         function group(list, field, order, render) {
             const sections = new Map();
@@ -2185,7 +2745,7 @@
                     <div class="cw-outfit-title-line">
                         <span>${escapeHtml(item.name)}</span>
                         ${grouped ? '' : `<span class="cw-tag cw-tag-cat">${escapeHtml([item.category,item.style,item.season].join(' · '))}</span>`}
-                        ${item.fit && item.fit !== '通' ? `<span class="cw-tag">${escapeHtml(item.fit)}装</span>` : ''}
+                        ${outfitFit(item) !== '通' ? `<span class="cw-tag">${fitLabel(outfitFit(item))}</span>` : ''}
                     </div>
                     ${item.desc ? `<div class="cw-outfit-desc">${escapeHtml(item.desc)}</div>` : ''}
                     ${item.enTags ? `<div class="cw-outfit-tags-en">${escapeHtml(item.enTags)}</div>` : ''}
@@ -2206,7 +2766,7 @@
         });
         panel.querySelectorAll('.cw-w-pick').forEach(btn => {
             btn.addEventListener('click', () => {
-                const found = listOutfits(side).find(x => x.id === btn.dataset.id);
+                const found = wardrobeView(side).find(x => x.id === btn.dataset.id);
                 if (!found) return;
                 setCustom(side,found);
                 ui.activeTab = 'board';
@@ -2216,7 +2776,7 @@
 
         panel.querySelectorAll('.cw-w-edit').forEach(btn => {
             btn.addEventListener('click', () => {
-                const found = listOutfits(side).find(x => x.id === btn.getAttribute('data-id'));
+                const found = wardrobeView(side).find(x => x.id === btn.getAttribute('data-id'));
                 if (found) openEditSubmodal(found,side);
             });
         });
@@ -2244,6 +2804,7 @@
     }
 
     function openEditSubmodal(original,side) {
+        const editScope = chatKey();
         const item = original.builtin ? normalizeOutfit({...original,id:generateId()}) : original;
         document.querySelector('.cw-submodal-backdrop')?.remove();
         const s = getSettings();
@@ -2278,7 +2839,7 @@
                 <div>
                     <label class="cw-field-label">适用款式</label>
                     <select class="cw-select" id="cw-ed-fit">
-                        ${['通','男','女'].map(x => `<option value="${x}" ${(item.fit || '通') === x ? 'selected' : ''}>${x === '通' ? '通用' : x+'装'}</option>`).join('')}
+                        ${['通','男','女'].map(x => `<option value="${x}" ${outfitFit(item) === x ? 'selected' : ''}>${x === '通' ? '通用' : x+'装'}</option>`).join('')}
                     </select>
                 </div>
                 <div>
@@ -2306,6 +2867,7 @@
         backdrop.querySelector('#cw-edit-close').addEventListener('click', close);
         backdrop.querySelector('#cw-edit-cancel').addEventListener('click', close);
         backdrop.querySelector('#cw-edit-save').addEventListener('click', () => {
+            if (editScope !== chatKey()) { close(); showToast('已切换人物，请重新编辑'); return; }
             const name = backdrop.querySelector('#cw-ed-name').value.trim();
             if (!name) { showToast('名称不能为空'); return; }
             item.category = backdrop.querySelector('#cw-ed-cat').value;
@@ -2576,7 +3138,7 @@
                 <div class="cw-setting-row">
                     <div class="cw-setting-info">
                         <div class="cw-setting-label">使用内置穿搭</div>
-                        <div class="cw-setting-hint">优先使用自己的款式，缺少时从内置款补充。</div>
+                        <div class="cw-setting-hint">只影响默认预设，自建预设只使用其中的衣服。</div>
                     </div>
                     <button type="button" id="cw-restore-builtins" class="cw-btn cw-btn-xs cw-btn-ghost">恢复隐藏款</button>
                     <label class="cw-switch"><input type="checkbox" id="cw-builtins" ${s.useBuiltins !== false ? 'checked' : ''}><span class="cw-switch-track"></span></label>
@@ -2671,15 +3233,23 @@
             </details>
 
             <details class="cw-section-card cw-settings-fold" id="cw-link-fold">
-                <summary>智绘姬联动与指令预览</summary>
+                <summary>生图联动与指令预览</summary>
+                <div class="cw-setting-row">
+                    <label class="cw-setting-label" for="cw-image-mode">生图方式</label>
+                    <select class="cw-select" id="cw-image-mode" style="width:auto;font-size:13px">
+                        <option value="chatu" ${s.imageMode === 'chatu' ? 'selected' : ''}>智绘姬 LLM</option>
+                        <option value="world" ${s.imageMode === 'world' ? 'selected' : ''}>已有生图世界书</option>
+                    </select>
+                </div>
+                ${s.imageMode === 'world' ? `<p class="cw-setting-hint">保留生图世界书和出图后端，关闭独立 LLM 写提示词。衣柜只给正文模型补充穿搭。</p>` : ''}
                 <div class="cw-section-title">
                     <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                        <button type="button" class="cw-btn cw-btn-soft cw-btn-xs" id="cw-copy-preset-btn">复制覆写条目</button>
+                        ${s.imageMode === 'chatu' ? '<button type="button" class="cw-btn cw-btn-soft cw-btn-xs" id="cw-copy-preset-btn">复制覆写条目</button>' : ''}
                         <button type="button" class="cw-btn cw-btn-ghost cw-btn-xs" id="cw-toggle-preview-btn">${ui.reveal.preview ? '隐藏预览' : '展开指令预览'}</button>
                     </div>
                 </div>
 
-                <div class="cw-setting-row">
+                ${s.imageMode === 'chatu' ? `<div class="cw-setting-row">
                     <div class="cw-setting-info">
                         <div class="cw-setting-label">自动同步至蓝灯世界书</div>
                         <div class="cw-setting-hint">沿用「${WI_BOOK_NAME}」，无需重新挂载</div>
@@ -2699,7 +3269,7 @@
                         <input type="checkbox" id="cw-main-prompt-toggle" ${s.injectToMainPrompt ? 'checked' : ''}>
                         <span class="cw-switch-track"></span>
                     </label>
-                </div>
+                </div>` : ''}
 
                 ${ui.reveal.preview ? `
                     <div class="cw-code-preview" style="margin-top:10px;">${escapeHtml(st.lastInstruction || '（尚未生成指令）')}</div>
@@ -2795,6 +3365,23 @@
             }
         });
 
+        panel.querySelector('#cw-image-mode').onchange = async e => {
+            s.imageMode = e.target.value === 'world' ? 'world' : 'chatu';
+            lastEvent = null;
+            ui.reveal.preview = false;
+            st.lastMode = s.imageMode;
+            st.lastInstruction = st.lastRollTag = '';
+            st.lastSyncStatus = '下次抽签时生效';
+            const ctx = getSTContext();
+            ctx.setExtensionPrompt?.(PROMPT_KEY, '', 1, 0, false, 0);
+            if (ctx.chatMetadata?.variables?.cute_wardrobe) {
+                ctx.chatMetadata.variables.cute_wardrobe = '';
+                ctx.saveMetadata?.();
+            }
+            saveSettings();
+            renderSettingsPanel();
+            showToast('已切换，下次抽签或发送消息时生效');
+        };
         panel.querySelector('#cw-wi-toggle')?.addEventListener('change', (e) => { s.syncToWorldInfo = e.target.checked; saveSettings(); });
         panel.querySelector('#cw-main-prompt-toggle')?.addEventListener('change', async (e) => {
             s.injectToMainPrompt = e.target.checked;
@@ -2826,11 +3413,8 @@
             <span class="fa-solid fa-shirt extensionsMenuExtensionButton"></span>
             <span>衣柜 Studio</span>
         `;
-        item.addEventListener('click', () => {
-            const menuBtn = document.getElementById('extensionsMenuButton');
-            if (menuBtn && menu.style.display !== 'none') menuBtn.click();
-            openModal();
-        });
+        // 让原始点击冒泡给酒馆关闭魔法棒菜单，避免再次点击输入栏上的按钮。
+        item.addEventListener('click', openModal);
         menu.appendChild(item);
         return true;
     }
@@ -2852,6 +3436,12 @@
 
         const { eventSource, event_types } = ctx;
         if (eventSource && event_types) {
+            const onEnd = () => {
+                lastEvent = null;
+                if (getSettings().imageMode === 'world') {
+                    getSTContext()?.setExtensionPrompt?.(PROMPT_KEY, '', 1, 0, false, 0);
+                }
+            };
             const onBeforeGen = (type, options, dryRun) => {
                 if (dryRun === true || type === 'quiet' || type === 'impersonate') return;
                 return triggerRollAndSync('generation');
@@ -2861,13 +3451,19 @@
                     renderActiveTab();
                 }
             };
+            if (event_types.WORLDINFO_ENTRIES_LOADED) eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, onLoreLoaded);
             if (event_types.MESSAGE_SENT) eventSource.on(event_types.MESSAGE_SENT, () => triggerRollAndSync('sent'));
             if (event_types.GENERATION_STARTED) eventSource.on(event_types.GENERATION_STARTED, onBeforeGen);
-            if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, () => { lastEvent = null; });
-            if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, () => { lastEvent = null; });
+            if (event_types.GENERATION_ENDED) eventSource.on(event_types.GENERATION_ENDED, onEnd);
+            if (event_types.GENERATION_STOPPED) eventSource.on(event_types.GENERATION_STOPPED, onEnd);
             if (event_types.CHAT_CHANGED) eventSource.on(event_types.CHAT_CHANGED, () => {
+                getSTContext()?.setExtensionPrompt?.(PROMPT_KEY, '', 1, 0, false, 0);
+                cancelDestinations?.();
+                ui.managePresets = false;
                 document.querySelector('.cw-submodal-backdrop')?.remove();
                 ui.editRole = '';
+                ui.showAllFits = false;
+                ui.showAddDrawerVision = null;
                 ui.customVision = {user:null,char:null};
                 ui.reveal.user = ui.reveal.char = getSettings().revealDrawResult;
                 lastEvent = null;

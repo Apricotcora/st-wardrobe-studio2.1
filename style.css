@@ -1543,3 +1543,31 @@
     #cw-modal-card .cw-filter-mini-grid {gap:4px;}
     #cw-modal-card :is(.cw-filter-row, .cw-filter-mini-grid) select.cw-select {padding-inline:2px; font-size:11px;}
 }
+
+/* 预设切换和多选保存 */
+#cw-modal-card .cw-presets { margin:0 0 10px; }
+.cw-preset-bar { display:flex; flex-wrap:wrap; gap:7px; align-items:center; font-size:12px; color:var(--cw-text-sub); }
+.cw-preset-bar .cw-input, .cw-preset-bar .cw-select { min-width:0; flex:1 1 110px; margin:0; }
+#cw-modal-card .cw-preset-bar .cw-select { height:31px; font-size:12px; padding:3px 8px; }
+.cw-preset-bar .cw-input { padding:6px 8px; font-size:13px; }
+.cw-preset-bar .cw-input:focus {font-size:16px;}
+.cw-preset-tools { padding-top:8px; }
+.cw-dest-group { display:grid; gap:9px; padding:10px 0; border-top:1px solid var(--cw-border); font-size:13px; overflow-wrap:anywhere; }
+.cw-dest-options { display:flex; gap:6px; flex-wrap:wrap; max-height:min(26vh,190px); overflow:auto; }
+.cw-dest-options label { display:flex; gap:5px; align-items:center; padding:6px 9px; font-size:12px; color:var(--cw-text); border:1px solid var(--cw-border); border-radius:8px; cursor:pointer; }
+.cw-dest-options label:has(input:checked) { background:var(--cw-accent-soft); border-color:var(--cw-accent-border); color:var(--cw-accent-text); }
+.cw-dest-options input[type="checkbox"] { margin:0; accent-color:var(--cw-accent); width:15px; height:15px; flex:none; }
+.cw-dest-actions { justify-content:flex-end; }
+.cw-preset-tools { display:grid; gap:8px; }
+#cw-preset-delete {margin-left:auto;}
+.cw-source-list { max-height:min(41vh,330px); overflow-y:auto; border-radius:8px; border:1px solid var(--cw-border); }
+.cw-source-row { display:flex; gap:9px; align-items:flex-start; padding:9px; cursor:pointer; font-size:13px; color:var(--cw-text); }
+.cw-source-row + .cw-source-row {border-top:1px solid var(--cw-border);}
+.cw-source-row>span {display:grid; gap:4px; min-width:0; overflow-wrap:anywhere;}
+.cw-source-row small { color:var(--cw-text-sub); font-size:11.5px; }
+.cw-source-row:has(input:checked) { background:var(--cw-accent-soft); }
+.cw-source-row:has(input:disabled) { opacity:0.6; cursor:default; }
+.cw-source-row input[type=checkbox] { accent-color:var(--cw-accent); flex:none; margin:3px 0 0; width:16px; height:16px; }
+@media(max-width:480px) {
+    .cw-preset-tools .cw-preset-bar .cw-input {flex-basis:100%;}
+}
