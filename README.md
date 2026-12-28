@@ -1,4 +1,4 @@
-# 衣柜 · Wardrobe Studio 2.2.0
+# 衣柜 · Wardrobe Studio 2.2.1
 
 配合 SillyTavern 和智绘姬使用的穿搭管理扩展。
 
@@ -37,6 +37,10 @@
 
 ## 检查更新
 
-在设置中展开「更新来源」，填写公开 GitHub 仓库的地址或 `owner/repo`，点「检查更新」。插件读取该仓库默认分支根目录的 `manifest.json`，比较三段数字版本号，仅提示结果，不自动安装。未配置地址时会引导填写。网络限制或 GitHub 请求限额可能使检查失败。
+仓库地址为 [Apricotcora/st-wardrobe-studio2.1](https://github.com/Apricotcora/st-wardrobe-studio2.1)。仓库名中的 2.1 不影响实际版本。
 
-发布者可在 `index.js` 顶部的 `DEFAULT_REPO` 填写自己的 `owner/repo`，这样安装者无需另行设置。发布新版时同步修改 `VERSION` 和 `manifest.json` 中的版本号。
+- 酒馆扩展管理通过 Git 检查当前分支的新提交。在酒馆中打开「扩展 → 管理扩展」，等检查完成后找到衣柜，若有更新按钮，点击更新并刷新页面。旧版首次升级请用此方法。
+- 2.2.1 起在扩展清单中声明了 `auto_update`。在酒馆中开启扩展更新通知后可参与每日检测。手动解压的目录若没有 Git 元数据，仍需手动替换文件或备份后改用仓库地址安装。
+- 「衣柜 → 设置 → 检查更新」已默认指向本仓库，若有手动设置则优先使用设置中的地址。按钮通过 GitHub API 读取默认分支的版本号，仅提示结果，不自动安装。若自行维护分支，请同步修改 `index.js` 的 `VERSION` 和 `manifest.json` 的 `version`。
+
+发布时请将解压后的插件文件直接放到仓库根目录，不要只上传 ZIP 文件。

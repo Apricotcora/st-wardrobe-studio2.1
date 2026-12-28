@@ -1,4 +1,4 @@
-/** 衣柜 · Wardrobe Studio v2.2.0 for SillyTavern */
+/** 衣柜 · Wardrobe Studio v2.2.1 for SillyTavern */
 (function () {
     const EXT_KEY = 'cute_wardrobe_ext'; // 沿用存储键，无损迁移旧数据
     const PROMPT_KEY = 'cute_wardrobe_live_prompt';
@@ -50,8 +50,8 @@
         loader: '<svg class="cw-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>'
     };
 
-    const VERSION = '2.2.0';
-    const DEFAULT_REPO = ''; // 发布时可填 GitHub 的 owner/repo，设置中的地址优先
+    const VERSION = '2.2.1';
+    const DEFAULT_REPO = 'Apricotcora/st-wardrobe-studio2.1';
     // 共享只读目录。用户修改的款式、隐藏记录按衣柜隔离。
     const BUILTINS = [
         {"category": "居家睡衣", "style": "日系慵懒", "season": "春季", "fit": "通", "name": "雨蓝格纹睡衣", "desc": "小翻领对襟衫，袖口与裤脚压白边，配同色直筒裤和软底拖鞋。"},
@@ -1341,7 +1341,7 @@
                         <div class="cw-brand-mark">${ICONS.hanger}</div>
                         <div class="cw-brand-title">
                             <h2>衣柜 Studio</h2>
-                            <span class="cw-ver-pill">v${VERSION.split('.').slice(0,2).join('.')}</span>
+                            <span class="cw-ver-pill">v${VERSION}</span>
                         </div>
                     </div>
                     <div class="cw-header-right">

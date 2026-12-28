@@ -6,6 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "WardrobeStudio",
-    "version": "2.2.0",
-    "homePage": ""
+    "version": "2.2.1",
+    "homePage": "https://github.com/Apricotcora/st-wardrobe-studio2.1",
+    "auto_update": true
 }
